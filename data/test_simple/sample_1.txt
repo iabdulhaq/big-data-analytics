@@ -1,0 +1,2 @@
+<p>The Resilient Distributed&nbsp;Datasets (RDDs) are a <b>Fault-Tolerant</b> abstraction [3]
+for in-memory clus- ter computing, e.g. x = 2.5 &amp; Spark.</p>
