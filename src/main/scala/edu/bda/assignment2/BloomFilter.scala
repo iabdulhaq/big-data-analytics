@@ -8,20 +8,22 @@ import scala.util.hashing.MurmurHash3
 class BloomFilter(val sc: SparkContext,
                   val configs: BloomFilterConfigs) {
 
+  // Use this var to track the number of items inserted/hashed inside the filter bit array
+  var insertedCount: Long = 0L
+
+  // Use this partitioner as a shared partitioner between bitsRDD and itemsRDD
   private val partitioner = new HashPartitioner(configs.numPartitions)
 
-  //Task 2: Implement the Distributed Bloom Filter
+  // Assignment-Task 2: Implement the Distributed Bloom Filter
   private def initialize(): RDD[(Int, Array[Byte])] = {
     val numPartitions = configs.numPartitions
     val nBytes = configs.nBytes
     val bytesPerChunk = configs.bytesPerPartition
 
-    // Initialize bloom filter bits RDD
-    // Each partition contains:
-    //  - A partition index
-    //  - An array of bytes which its size equals to bytesPerPartition
-    sc.range(0, numPartitions, step = 1, numSlices = numPartitions)
-      .map { i =>
+    // Initialize bloom filter bitsRDD
+    // Each partition contains: (A partition index, An array of bytes which its size equals to bytesPerPartition)
+    sc.range(0, numPartitions, 1, numPartitions)
+      .map (i =>{
         val partitionId = i.toInt
         val arraySize = if (partitionId == numPartitions - 1) {
           (nBytes - (partitionId * bytesPerChunk)).toInt
@@ -29,54 +31,87 @@ class BloomFilter(val sc: SparkContext,
           bytesPerChunk
         }
         (partitionId, new Array[Byte](arraySize))
-      }
+    })
       .partitionBy(partitioner)
       .cache()
   }
 
-  def insertBatch(items: RDD[String]): Unit = {
+  def insertBatch(items: RDD[String], itemsCount: Long): Unit = {
     val k = configs.k
     val nBits = configs.nBits
-    val bytesPerChunk = configs.bytesPerPartition
+    val bytesPerPartition = configs.bytesPerPartition
 
-    // 1. Group masks by ChunkId and LocalByteIndex, combining them with Bitwise OR
-    val aggregatedMasks: RDD[(Int, Map[Int, Byte])] = items
-      .flatMap(item => Utils.getMasks(item, k, nBits, bytesPerChunk))
-      // Group by (ChunkId, LocalByteIndex) to combine masks for the exact same byte
+    // Generating the bits mask out of the items rdd
+    /*val aggregatedMasks: RDD[(Int, Array[Byte])] = items
+      .flatMap(item => Utils.getMasks(item, k, nBits, bytesPerPartition)) // Returns (chunkId, localIdx, mask)
       .map { case (chunkId, localIdx, mask) => ((chunkId, localIdx), mask) }
-      .reduceByKey((m1, m2) => (m1 | m2).toByte)
-      // Now group by ChunkId so we can join it with our Array[Byte] RDD
-      .map { case ((chunkId, localIdx), mask) => (chunkId, (localIdx, mask)) }
-      .groupByKey(partitioner)
-      .mapValues(_.toMap)
+      .reduceByKey((maskA, maskB) => { (maskA | maskB).toByte})
+      .map { case ((chunkId, localIdx), mask) => (chunkId, Map(localIdx -> mask)) }
+      .reduceByKey(partitioner, (map1, map2) => map1 ++ map2)
+      .mapValues( maskMap => {
+        val maskArray = new Array[Byte](bytesPerPartition)
+        maskMap.foreach { case (idx, mask) =>
+          maskArray(idx) = mask
+        }
+        maskArray
+      })*/
 
+    // Enhanced Version for generating the bits mask out of the items rdd
+    // the final rdd of this transformation will indicate which bit we need to turn on in each partition
+    val aggregatedMasks: RDD[(Int, Array[Byte])] = items
+      .flatMap(item => Utils.hashItem(item, k, nBits, bytesPerPartition)) // Returns hashed masks (chunkId, localIdx, mask)
+      .map { case (chunkId, localIdx, mask) => (chunkId, (localIdx, mask)) }
+      .aggregateByKey(
+        // Allocate an empty array for each partition on each partition
+        new Array[Byte](bytesPerPartition),
+        partitioner
+      )(
+        // seqOp (Runs on locally on Worker): Update the array in-place with the local item
+        seqOp = (localArray, update) => {
+          val (localIdx, mask) = update
+          localArray(localIdx) = (localArray(localIdx) | mask).toByte
+          localArray
+        },
+        // combOp (Runs during Shuffle/Merge): Merge two full arrays from different workers
+        combOp = (array1, array2) => {
+          // Extremely fast CPU-cache friendly loop
+          for (i <- array1.indices) {
+            array1(i) = (array1(i) | array2(i)).toByte
+          }
+          array1
+        }
+      )
+
+    // keep a pointer to the previous rdd to clean the cached memory
+    // after inserting the hashed masks and generate new RDD
     val prevRdd = bitsRdd
 
-    // 2. Join the updates with the existing byte arrays
+    // Join and apply bitwise OR between the aggregated masks and the existing bloom filter array
     bitsRdd = bitsRdd
-      .leftOuterJoin(aggregatedMasks, partitioner)
-      .mapValues { case (currentArray, updatesOpt) =>
-        updatesOpt match {
-          case Some(updates) =>
-            // Clone the array so we don't mutate state in place (violates RDD immutability)
-            val newArray = currentArray.clone()
-            updates.foreach { case (localIdx, mask) =>
-              newArray(localIdx) = (newArray(localIdx) | mask).toByte
+      .leftOuterJoin(aggregatedMasks)
+      .mapValues { case (currentArray, newArrayOpt) =>
+        newArrayOpt match {
+          case Some(newArray) =>
+            val updatedArray = currentArray.clone()
+            for (i <- updatedArray.indices) {
+              updatedArray(i) = (updatedArray(i) | newArray(i)).toByte
             }
-            newArray
+            updatedArray
           case None =>
             currentArray
         }
       }
       .cache()
 
-    bitsRdd.count()
-    prevRdd.unpersist()
+    bitsRdd.count() // trigger an action to update the rdd and cache it so next lookup action will be fast
+    prevRdd.unpersist() // clear prevRDD cache
+
+    insertedCount += itemsCount
   }
 
-  // Task 3: Lookup Facility
+  // Assignment-Task 3: Lookup Facility
   def lookup(item: String): Boolean = {
-    val requiredMasks = Utils.getMasks(item, configs.k, configs.nBits, configs.bytesPerPartition)
+    val requiredMasks = Utils.hashItem(item, configs.k, configs.nBits, configs.bytesPerPartition)
       .groupBy(_._1) // Group by ChunkId
       .map { case (chunkId, masks) =>
         // Convert to Map[LocalByteIdx -> CombinedMask]
@@ -107,36 +142,66 @@ class BloomFilter(val sc: SparkContext,
     matchedParts == requiredMasks.size
   }
 
+  def batchLookup(items: RDD[String]): Array[(String, Boolean)] = {
+    val k = configs.k
+    val nBits = configs.nBits
+    val bytesPerPartition = configs.bytesPerPartition
+
+    // Format: RDD[(chunkId, (item, localIdx, mask))]
+    val queries = items.flatMap { item =>
+      Utils.hashItem(item, k, nBits, bytesPerPartition).map {
+        case (chunkId, localIdx, mask) => (chunkId, (item, localIdx, mask))
+      }
+    }
+
+    bitsRdd
+      .join(queries)
+      .map { case (chunkId, (chunkArray, (item, localIdx, mask))) =>
+        val bitFound = ((chunkArray(localIdx) & 0xFF) & (mask & 0xFF)) == (mask & 0xFF)
+        (item, bitFound)
+      }
+      .reduceByKey(_ && _)
+      .collect()
+  }
+
   /**
    * Calculates the current false positive probability based on the
    * actual number of bits currently set to 1 in the RDD.
-   */
-  def currentFp(): Double = {
+   * Formula: (set_bits / total_bits) pow k
+   **/
+  def currentFpFromBits(): Double = {
     // Count the total number of 1-bits across all bytes in the distributed RDD
     val setBitsCount = bitsRdd.flatMap { case (_, chunkBytes) =>
       // Integer.bitCount efficiently counts the number of 1s in the byte's binary representation
       // We mask with 0xFF to prevent sign-extension issues with Scala's signed Bytes
       chunkBytes.map(currentByte => Integer.bitCount(currentByte & 0xFF).toDouble)
-    }.sum() // sum() triggers an action and returns a Double
+    }.sum()
 
-    // Formula: (set_bits / total_bits) ^ k
     math.pow(setBitsCount / configs.nBits.toDouble, configs.k)
   }
 
-  def hasReachedMaxFp: Boolean = {
-    currentFp() >= configs.max_fp
+  /**
+   * Driver-side calculation based on the theoretical formula:
+   * Formula: (1 - e^(-k * n / m)) ^ k
+   * Does NOT trigger a Spark job.
+   */
+  def currentFP(): Double = {
+    if (insertedCount == 0) return 0.0
+    val exponent = -1.0 * configs.k * insertedCount / configs.nBits
+    math.pow(1.0 - math.exp(exponent), configs.k)
   }
 
-  private var bitsRdd: RDD[(Int, Array[Byte])] = initialize()
+  var bitsRdd: RDD[(Int, Array[Byte])] = initialize()
 }
 
 
 /**
- * Helper: Maps a string to required updates.
+ * Helper: Maps a string to required updates (tell us which bits we need to turn them one for each string).
  * Returns a sequence of (ChunkId, LocalByteIndex, BitMask)
+ * TODO: support object hashing not only strings
  */
 object Utils extends Serializable{
-  def getMasks(item: String, k: Int, nBits: Long, bytes_per_chunk: Int): Seq[(Int, Int, Byte)] = {
+  def hashItem(item: String, k: Int, nBits: Long, bytes_per_chunk: Int): Seq[(Int, Int, Byte)] = {
     val hash1 = MurmurHash3.stringHash(item, 0)
     val hash2 = MurmurHash3.stringHash(item, 1000003) // use large prime number
 
