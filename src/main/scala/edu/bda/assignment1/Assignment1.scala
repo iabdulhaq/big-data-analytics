@@ -92,7 +92,7 @@ object Assignment1 extends App {
 
   // ---- Task 5: TF-IDF ----
   println("\n // ---- Task 5: TF-IDF ----")
-  val N: Long = cleaned.count()
+  val N: Long = cleaned.count() // total number of documents
   // TODO 6: number of documents containing each vocab term
   val df: RDD[(String, Int)] = cleaned.mapValues(_.distinct).flatMap(doc => {
     vocabBC.value.keys.filter(doc._2.contains(_)).map((_, 1))
@@ -131,8 +131,8 @@ object Assignment1 extends App {
   val averageNonZeroScoresCount = tfidf.map(_._2).map(x=> x.size).mean()
   println("\n Estimate the memory needed to store all vectors densely and sparsely: and compare it with  in your sparse vectors.")
   println(s"The actual average number of non-zero entries per paper: $averageNonZeroScoresCount")
-  println(s"Estimated memory needed to store the vectors densely: ${1064 * 5000 * 8 / (1024 * 1024)}MB")
-  println(s"Estimated memory needed to store the vectors sparsely: ${1064 * averageNonZeroScoresCount * (8+4) / (1024 * 1024)}MB")
+  println(s"Estimated memory needed to store the vectors densely: ${N * 5000 * 8 / (1024 * 1024)}MB")
+  println(s"Estimated memory needed to store the vectors sparsely: ${N * averageNonZeroScoresCount * (8+4) / (1024 * 1024)}MB")
 
   // ---- Task 6: cosine similarity ----
   println("\n // ---- Task 6: cosine similarity ----")
