@@ -1,0 +1,30 @@
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    container_name: kafka-server
+    ports:
+      - "9092:9092"
+    environment:
+      # Configure listeners for both inside the Docker network and from your host machine
+      KAFKA_LISTENERS: CLIENT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: CLIENT://localhost:9092
+
+      # KRaft cluster configuration settings
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # Define security protocols
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CLIENT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: CLIENT
+
+      # Automatically create topics for easy testing
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      # Optional: Persist your data so it isn't lost when the container stops
+      - kafka_data:/var/lib/kafka/data
+
+volumes:
+  kafka_data:
