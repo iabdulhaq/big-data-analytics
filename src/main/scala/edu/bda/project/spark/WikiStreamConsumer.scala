@@ -6,9 +6,9 @@ object WikiStreamConsumer extends App{
 
     val spark = SparkSession.builder
       .appName("Wiki_Stream_Monitor")
-      .master("local[4]")
-      .config("spark.driver.memory", "4g")
-      .config("spark.sql.shuffle.partitions", "8") // Down from default 200
+      .master("local[6]")
+      .config("spark.driver.memory", "6g")
+      .config("spark.sql.shuffle.partitions", "6") // Down from default 200
       .config("spark.mongodb.write.connection.uri", "mongodb://localhost:27017")
       .getOrCreate()
 

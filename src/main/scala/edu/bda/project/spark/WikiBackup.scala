@@ -15,7 +15,7 @@ class WikiBackup(wikiStream: DataFrame) {
       .trigger(Trigger.ProcessingTime("10 seconds"))
       .format("mongodb")
       .outputMode("append")
-      .option("database", "wiki_stream_bkup_v3")
+      .option("database", "wiki_stream_bkup_v4")
       .option("collection", "messages")
       .start()
   }

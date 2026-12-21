@@ -22,6 +22,8 @@ services:
       # Automatically create topics for easy testing
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # 3 days log retention
+      KAFKA_LOG_RETENTION_MS: 259200000
     volumes:
       # Optional: Persist your data so it isn't lost when the container stops
       - kafka_data:/var/lib/kafka/data

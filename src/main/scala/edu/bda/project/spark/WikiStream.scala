@@ -25,6 +25,7 @@ class WikiStream(spark: SparkSession){
       .option("fetchOffset.retryIntervalMs", "1000")
       // Only read new messages unless checkouts points already recorded
       .option("startingOffsets", "latest")
+      .option("maxOffsetsPerTrigger", 50000)
       .load()
 
     rawKafkaStream
